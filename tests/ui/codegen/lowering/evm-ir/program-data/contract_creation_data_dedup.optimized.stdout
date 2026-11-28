@@ -100,9 +100,6 @@ bb26 [cold]:
   push 0
   revert
 bb6:                                              ; function first() external returns (uint256) [selector 0x3df4ddf4]
-  push 128
-  push 64
-  mstore
   push 222
   push 128
   dup 2
@@ -141,9 +138,6 @@ bb6:                                              ; function first() external re
   push 0
   return
 bb18 [entry]:                                     ; function pair() external returns (uint256) [selector 0xa8aa1b31]
-  push 128
-  push 64
-  mstore
   push 222
   push 128
   dup 2

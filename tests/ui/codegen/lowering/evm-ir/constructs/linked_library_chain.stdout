@@ -78,9 +78,6 @@ bb0:                                              ; runtime dispatch entry + fun
   eq
   push bb3
   jumpi
-  push 128
-  push 64
-  mstore
   push 68
   calldatasize
   lt
@@ -165,9 +162,6 @@ bb0:                                              ; runtime dispatch entry + fun
   sub
   push bb3
   jumpi
-  push 128
-  push 64
-  mstore
   push 36
   calldatasize
   lt

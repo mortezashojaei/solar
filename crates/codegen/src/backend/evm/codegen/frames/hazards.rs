@@ -9,7 +9,7 @@ use super::{
     PtrLocation,
 };
 use crate::mir::{
-    BlockId, Callee,
+    BasicBlock, BlockId, Callee,
     analysis::{CfgInfo, direct_callees, is_floor_clamp, pointer_bases},
 };
 use solar_data_structures::index::index_vec;
@@ -462,16 +462,22 @@ impl<'gcx> EvmCodegen<'gcx> {
     /// ranges proven disjoint from `[0x40, 0x60)`, and ranges addressed from the heap, which
     /// starts above the slot, keep the lazy entry initialization optimization.
     /// A full-word store to the slot overwrites the initialization without observing it, and a
-    /// `revert` or `return` range in the block of such a store reads the stored word.
+    /// `revert` or `return` range in the block of such a store reads the stored word. A block
+    /// that forwards the returndata, as [`Self::forwards_returndata`] describes, observes nothing.
     pub(in crate::backend::evm::codegen) fn function_may_observe_free_memory_slot(
         func: &Function,
     ) -> bool {
-        func.instructions()
-            .any(|inst_id| Self::instruction_may_observe_free_memory_slot(func, inst_id))
-            || func.blocks.iter().any(|block| {
-                Self::terminator_may_observe_free_memory_slot(func, block.terminator.as_ref())
-                    && !func.block_stores_fmp_slot(block)
-            })
+        func.blocks.iter().any(|block| {
+            if Self::forwards_returndata(func, block) {
+                return false;
+            }
+            block
+                .instructions
+                .iter()
+                .any(|&inst_id| Self::instruction_may_observe_free_memory_slot(func, inst_id))
+                || (Self::terminator_may_observe_free_memory_slot(func, block.terminator.as_ref())
+                    && !func.block_stores_fmp_slot(block))
+        })
     }
 
     /// Returns what a function does with the slot's initial value: whether it observes the slot
@@ -488,7 +494,9 @@ impl<'gcx> EvmCodegen<'gcx> {
         }
         let flow = Self::slot_store_flow(func, stores_slot);
         for (block_id, block) in func.blocks.iter_enumerated() {
-            if flow.cfg.is_reachable(block_id) && flow.stored_in[block_id] {
+            if (flow.cfg.is_reachable(block_id) && flow.stored_in[block_id])
+                || Self::forwards_returndata(func, block)
+            {
                 continue;
             }
             // The storing instruction itself runs before its store takes effect.
@@ -578,6 +586,39 @@ impl<'gcx> EvmCodegen<'gcx> {
             }
         }
         SlotStoreFlow { cfg, first_stores, stored_in }
+    }
+
+    /// Returns whether a block only copies the whole returndata to memory and reverts or returns
+    /// with it, as a failed external call bubbles it up:
+    ///
+    /// ```text
+    /// returndatacopy 0, 0, returndatasize
+    /// revert 0, returndatasize
+    /// ```
+    ///
+    /// The terminator reads only the bytes the copy wrote, and nothing runs after it, so neither
+    /// observes the slot. Both sizes are read in the block, which holds no call to change them.
+    fn forwards_returndata(func: &Function, block: &BasicBlock) -> bool {
+        let Some(Terminator::Revert { offset, size } | Terminator::ReturnData { offset, size }) =
+            block.terminator
+        else {
+            return false;
+        };
+        let reads_size = |value| {
+            matches!(func.value(value), Value::Inst(inst)
+                if block.instructions.contains(inst)
+                    && matches!(func.inst(*inst).kind, InstKind::ReturnDataSize))
+        };
+        let mut copies = 0;
+        let only_copy = block.instructions.iter().all(|&inst_id| match func.inst(inst_id).kind {
+            InstKind::ReturnDataSize => true,
+            InstKind::Copy(dest, src, len, PtrLocation::Returndata) => {
+                copies += 1;
+                func.value_u64(dest) == Some(0) && func.value_u64(src) == Some(0) && reads_size(len)
+            }
+            _ => false,
+        });
+        only_copy && copies == 1 && func.value_u64(offset) == Some(0) && reads_size(size)
     }
 
     fn instruction_may_observe_free_memory_slot(func: &Function, inst_id: InstId) -> bool {

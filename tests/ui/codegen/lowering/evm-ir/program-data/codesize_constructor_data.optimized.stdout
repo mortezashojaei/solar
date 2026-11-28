@@ -49,9 +49,6 @@ bb4 [cold]:
   push 0
   revert
 bb5 [entry]:                                      ; function value() external view returns (uint256) [selector 0x3fa4f245]
-  push 128
-  push 64
-  mstore
   push 32
   push 0
   push 4
